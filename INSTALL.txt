@@ -1,0 +1,24 @@
+ManaScaling 0.1.0 — Gothic II: Night of the Raven (G2A, 32-bit)
+
+1. Install Union for Gothic II from Steam Workshop (enable Workshop beta if required).
+   https://steamcommunity.com/workshop/filedetails/?id=2787458679
+2. Close the game. Back up your game saves.
+3. Extract System/Autorun/ManaScaling.dll into the game directory, so the file is in
+   Gothic II/System/Autorun/ManaScaling.dll. Run the game with Union enabled.
+4. Optionally add the following section to Gothic.ini in the System folder.
+   Do not replace the original Gothic.ini. Restart the game after changing settings.
+
+[MANA_SCALING]
+Enabled=1
+DamagePercentPerMana=1.0
+BaseMana=10
+DebugLog=1
+
+Only non-stackable rune items belonging to the current player receive a bonus.
+Damage = original damage * (1 + max(0, maximum mana - BaseMana) * percent / 100).
+Scrolls, physical attacks, healing and summons are not directly enhanced.
+ManaScaling.log (System folder) records scaling attempts. Set DebugLog=0 to disable.
+5. Test using the same enemy, spell and settings before/after installing the DLL.
+   Remove the DLL while the game is closed to uninstall.
+
+This is an experimental first build. Game integration has NOT yet been runtime-tested.
