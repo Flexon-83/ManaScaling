@@ -1,53 +1,128 @@
-name: Build ManaScaling x86
-
+name: Build ManaScaling 0.1.2 native x86
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
     paths:
       - '.github/workflows/build.yml'
-
 jobs:
   build:
     runs-on: windows-2022
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Setup MSVC x86
-        uses: ilammy/msvc-dev-cmd@v1
+      - uses: actions/checkout@v5
+      - uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x86
-
-      - name: Build plugin
+      - name: Fetch pinned MinHook
         shell: pwsh
         run: |
-          git rev-parse HEAD
-          $source = Get-Content src/Plugin.ipp -Raw
-          if (!$source.Contains('[ManaScaling 0.1.1]')) {
-            throw 'Old Plugin.ipp detected'
+          git clone https://github.com/TsudaKageyu/minhook.git native-minhook
+          if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
+          git -C native-minhook checkout --detach c3fcafdc10146beb5919319d0683e44e3c30d537
+          if ($LASTEXITCODE -ne 0) { throw 'git checkout failed' }
+      - name: Build native DLL and pack VDF
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force native-build, dist/System/Autorun | Out-Null
+          @'
+          #define WIN32_LEAN_AND_MEAN
+          #define NOMINMAX
+          #include <windows.h>
+          #include "MinHook.h"
+          #include <stddef.h>
+          
+          extern "C" int _fltused = 0;
+          
+          // The PE entry point is DllMain itself. No C++ runtime, TLS or SDK initializers.
+          static void Log(const char* line) {
+              char path[MAX_PATH + 32];
+              DWORD n = GetTempPathA(MAX_PATH, path);
+              if (!n || n >= MAX_PATH) return;
+              const char name[] = "ManaScaling.log";
+              for (unsigned i = 0; i < sizeof(name); ++i) path[n+i] = name[i];
+              HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+              if (f == INVALID_HANDLE_VALUE) return;
+              DWORD length = 0, written = 0;
+              while (line[length]) ++length;
+              WriteFile(f, line, length, &written, 0);
+              CloseHandle(f);
           }
-
-          Write-Host "Source version 0.1.1 confirmed"
-
-          ./build.ps1
-
-          $dll = [IO.File]::ReadAllBytes(
-            (Resolve-Path 'dist/System/Autorun/ManaScaling.dll')
-          )
-          $content = [Text.Encoding]::ASCII.GetString($dll)
-
-          if (!$content.Contains('[ManaScaling 0.1.1]')) {
-            throw 'Compiled DLL contains old code'
+          static void Report(const char* label, int value) {
+              char text[256];
+              wsprintfA(text, "[ManaScaling 0.1.2] %s: %d\r\n", label, value);
+              Log(text);
           }
-
-          Write-Host "DLL version 0.1.1 confirmed"
-
-      - name: Upload compiled mod
-        uses: actions/upload-artifact@v5
-        with:
-          name: ManaScaling-G2A-x86
-          path: dist/
-          if-no-files-found: error
+          typedef int (__thiscall *SpellCastFn)(void*);
+          typedef void (__thiscall *FxCastFn)(void*, int);
+          typedef void* (__thiscall *GetBookFn)(void*);
+          typedef void* (__thiscall *GetItemFn)(void*, void*);
+          typedef int (__thiscall *GetAttributeFn)(void*, int);
+          typedef float (__thiscall *GetDamageFn)(void*);
+          typedef void (__thiscall *SetDamageFn)(void*, float);
+          static SpellCastFn OriginalSpell;
+          static FxCastFn OriginalVisual, OriginalMulti;
+          template<class T> static T Field(void* object, unsigned offset) {
+              return *(T*)((unsigned char*)object + offset);
+          }
+          struct Context { void* spell; void* effect; int mana; int spellId; bool applied; };
+          static Context* Active;
+          
+          static void ScaleEffect(void* effect) {
+              Context* ctx = Active;
+              if (!ctx || !effect || ctx->applied) return;
+              if (effect != ctx->effect && effect != Field<void*>(ctx->spell, 0x28)) return;
+              if (ctx->mana <= 10) return;
+          
+              void** table = *(void***)effect;
+              // Confirmed vtable slots from Gothic II Addon API.
+              float original = ((GetDamageFn)table[61])(effect);
+              if (!(original > 0.0f && original < 1000000000.0f)) {
+                  Log("[ManaScaling 0.1.2] primary FX has no positive damage\r\n");
+                  return;
+              }
+              float scaled = original * (1.0f + (ctx->mana - 10) / 100.0f);
+              if (scaled > 1000000000.0f) scaled = 1000000000.0f;
+              if (!(scaled > original)) return;
+              ctx->applied = true;
+              ((SetDamageFn)table[59])(effect, scaled);
+              // Log floating point values as exact IEEE-754 hex, with integer mana and bonus.
+              union { float f; unsigned u; } before, after;
+              before.f = original; after.f = scaled;
+              char line[256];
+              wsprintfA(line, "[ManaScaling 0.1.2] SCALED spell=%d maxMana=%d bonus=%d%% damageBits=%08X -> %08X\r\n",
+                        ctx->spellId, ctx->mana, ctx->mana - 10, before.u, after.u);
+              Log(line);
+          }
+          static int __fastcall SpellHook(void* spell, void*) {
+              Context* previous = Active;
+              Active = 0;
+              Context ctx = {};
+              void* player = *(void**)0x00AB2684;
+              if (spell && player && Field<void*>(spell, 0x34) == player) {
+                  ctx.spellId = Field<int>(spell, 0x54);
+                  void* book = ((GetBookFn)0x0073EA00)(player);
+                  void* item = book ? ((GetItemFn)0x00479C00)(book, spell) : 0;
+                  if (!item) {
+                      Report("Hero spell, no spellbook item; unchanged", ctx.spellId);
+                  } else {
+                      int category = Field<int>(item, 0x154), flags = Field<int>(item, 0x158);
+                      if ((category & (1<<9)) && !(flags & (1<<21))) {
+                          ctx.spell = spell;
+                          ctx.effect = Field<void*>(spell, 0x28);
+                          ctx.mana = ((GetAttributeFn)0x0072FF20)(player, 3);
+                          Report("Hero rune maxMana", ctx.mana);
+                          if (ctx.mana > 10 && ctx.mana <= 100000) Active = &ctx;
+                      } else {
+                          Report("Hero scroll or non-rune; unchanged", ctx.spellId);
+                      }
+                  }
+              }
+              int result = OriginalSpell(spell);
+              if (Active == &ctx && !ctx.applied)
+                  Log("[ManaScaling 0.1.2] rune cast, no positive primary FX intercepted\r\n");
+              Active = previous;
+              return result;
+          }
+          static void __fastcall VisualHook(void* effect, void*, int arg) {
