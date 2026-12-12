@@ -23,7 +23,27 @@ jobs:
 
       - name: Build plugin
         shell: pwsh
-        run: ./build.ps1
+        run: |
+          git rev-parse HEAD
+          $source = Get-Content src/Plugin.ipp -Raw
+          if (!$source.Contains('[ManaScaling 0.1.1]')) {
+            throw 'Old Plugin.ipp detected'
+          }
+
+          Write-Host "Source version 0.1.1 confirmed"
+
+          ./build.ps1
+
+          $dll = [IO.File]::ReadAllBytes(
+            (Resolve-Path 'dist/System/Autorun/ManaScaling.dll')
+          )
+          $content = [Text.Encoding]::ASCII.GetString($dll)
+
+          if (!$content.Contains('[ManaScaling 0.1.1]')) {
+            throw 'Compiled DLL contains old code'
+          }
+
+          Write-Host "DLL version 0.1.1 confirmed"
 
       - name: Upload compiled mod
         uses: actions/upload-artifact@v5
