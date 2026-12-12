@@ -1,4 +1,4 @@
-name: Build ManaScaling 0.1.2 native x86
+name: Build ManaScaling 0.1.2 native x86 (fixed)
 on:
   workflow_dispatch:
   push:
@@ -20,109 +20,38 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
           git -C native-minhook checkout --detach c3fcafdc10146beb5919319d0683e44e3c30d537
           if ($LASTEXITCODE -ne 0) { throw 'git checkout failed' }
+      - name: Write native sources
+        shell: python
+        run: |
+          from pathlib import Path
+          Path('native-build').mkdir(exist_ok=True)
+          Path('dist/System/Autorun').mkdir(parents=True, exist_ok=True)
+          Path('native-build/ManaScaling.cpp').write_text('#define WIN32_LEAN_AND_MEAN\n#define NOMINMAX\n#include <windows.h>\n#include "MinHook.h"\n#include <stddef.h>\n\nextern "C" int _fltused = 0;\n\n// The PE entry point is DllMain itself. No C++ runtime, TLS or SDK initializers.\nstatic void Log(const char* line) {\n    char path[MAX_PATH + 32];\n    DWORD n = GetTempPathA(MAX_PATH, path);\n    if (!n || n >= MAX_PATH) return;\n    const char name[] = "ManaScaling.log";\n    for (unsigned i = 0; i < sizeof(name); ++i) path[n+i] = name[i];\n    HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,\n                          0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);\n    if (f == INVALID_HANDLE_VALUE) return;\n    DWORD length = 0, written = 0;\n    while (line[length]) ++length;\n    WriteFile(f, line, length, &written, 0);\n    CloseHandle(f);\n}\nstatic void Report(const char* label, int value) {\n    char text[256];\n    wsprintfA(text, "[ManaScal
+          Path('native-build/nocrt.cpp').write_text('#include <stddef.h>\n#include <string.h>\n#pragma function(memcpy, memset)\nextern "C" void* __cdecl memcpy(void* dst, const void* src, size_t count) {\n    volatile unsigned char* d = (volatile unsigned char*)dst;\n    const volatile unsigned char* s = (const volatile unsigned char*)src;\n    while (count--) *d++ = *s++;\n    return dst;\n}\nextern "C" void* __cdecl memset(void* dst, int value, size_t count) {\n    volatile unsigned char* d = (volatile unsigned char*)dst;\n    while (count--) *d++ = (unsigned char)value;\n    return dst;\n}\n', encoding='ascii')
+          Path('native-build/pack.py').write_text('from pathlib import Path\nimport struct\nimport datetime\ndll=Path("dist/System/Autorun/ManaScaling.dll").read_bytes()\nassert dll[:2]==b\'MZ\'\npe=struct.unpack_from(\'<I\',dll,0x3c)[0]\nassert dll[pe:pe+4]==b\'PE\\x00\\x00\'\nassert struct.unpack_from(\'<H\',dll,pe+4)[0]==0x14c\nassert struct.unpack_from(\'<H\',dll,pe+24)[0]==0x10b\nassert b\'[ManaScaling 0.1.2]\' in dll\nnow=datetime.datetime.now(datetime.timezone.utc)\nts=((now.year-1980)<<25)|(now.month<<21)|(now.day<<16)|(now.hour<<11)|(now.minute<<5)|(now.second//2)\nheader=b\'ManaScaling 0.1.2 native G2A\'.ljust(256,b\'\\x1a\')+b\'PSVDSC_V2.00\\n\\r\\n\\r\'+struct.pack(\'<6I\',3,1,ts,len(dll),296,0x50)\nentries=[(b\'SYSTEM\',1,0,0xc0000000,0),(b\'AUTORUN\',2,0,0xc0000000,0),(b\'MANASCALING.DLL\',536,len(dll),0x40000000,32)]\nvdf=header+b\'\'.join(struct.pack(\'<64s4I\',n.ljust(64,b\' \'),a,b,c,d) for n,a,b,c,d in entries)+dll\nassert vdf[536:]==dll\nout=Path(\'dist/Data/Plugins
+
       - name: Build native DLL and pack VDF
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force native-build, dist/System/Autorun | Out-Null
-          @'
-          #define WIN32_LEAN_AND_MEAN
-          #define NOMINMAX
-          #include <windows.h>
-          #include "MinHook.h"
-          #include <stddef.h>
-          
-          extern "C" int _fltused = 0;
-          
-          // The PE entry point is DllMain itself. No C++ runtime, TLS or SDK initializers.
-          static void Log(const char* line) {
-              char path[MAX_PATH + 32];
-              DWORD n = GetTempPathA(MAX_PATH, path);
-              if (!n || n >= MAX_PATH) return;
-              const char name[] = "ManaScaling.log";
-              for (unsigned i = 0; i < sizeof(name); ++i) path[n+i] = name[i];
-              HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                    0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
-              if (f == INVALID_HANDLE_VALUE) return;
-              DWORD length = 0, written = 0;
-              while (line[length]) ++length;
-              WriteFile(f, line, length, &written, 0);
-              CloseHandle(f);
-          }
-          static void Report(const char* label, int value) {
-              char text[256];
-              wsprintfA(text, "[ManaScaling 0.1.2] %s: %d\r\n", label, value);
-              Log(text);
-          }
-          typedef int (__thiscall *SpellCastFn)(void*);
-          typedef void (__thiscall *FxCastFn)(void*, int);
-          typedef void* (__thiscall *GetBookFn)(void*);
-          typedef void* (__thiscall *GetItemFn)(void*, void*);
-          typedef int (__thiscall *GetAttributeFn)(void*, int);
-          typedef float (__thiscall *GetDamageFn)(void*);
-          typedef void (__thiscall *SetDamageFn)(void*, float);
-          static SpellCastFn OriginalSpell;
-          static FxCastFn OriginalVisual, OriginalMulti;
-          template<class T> static T Field(void* object, unsigned offset) {
-              return *(T*)((unsigned char*)object + offset);
-          }
-          struct Context { void* spell; void* effect; int mana; int spellId; bool applied; };
-          static Context* Active;
-          
-          static void ScaleEffect(void* effect) {
-              Context* ctx = Active;
-              if (!ctx || !effect || ctx->applied) return;
-              if (effect != ctx->effect && effect != Field<void*>(ctx->spell, 0x28)) return;
-              if (ctx->mana <= 10) return;
-          
-              void** table = *(void***)effect;
-              // Confirmed vtable slots from Gothic II Addon API.
-              float original = ((GetDamageFn)table[61])(effect);
-              if (!(original > 0.0f && original < 1000000000.0f)) {
-                  Log("[ManaScaling 0.1.2] primary FX has no positive damage\r\n");
-                  return;
-              }
-              float scaled = original * (1.0f + (ctx->mana - 10) / 100.0f);
-              if (scaled > 1000000000.0f) scaled = 1000000000.0f;
-              if (!(scaled > original)) return;
-              ctx->applied = true;
-              ((SetDamageFn)table[59])(effect, scaled);
-              // Log floating point values as exact IEEE-754 hex, with integer mana and bonus.
-              union { float f; unsigned u; } before, after;
-              before.f = original; after.f = scaled;
-              char line[256];
-              wsprintfA(line, "[ManaScaling 0.1.2] SCALED spell=%d maxMana=%d bonus=%d%% damageBits=%08X -> %08X\r\n",
-                        ctx->spellId, ctx->mana, ctx->mana - 10, before.u, after.u);
-              Log(line);
-          }
-          static int __fastcall SpellHook(void* spell, void*) {
-              Context* previous = Active;
-              Active = 0;
-              Context ctx = {};
-              void* player = *(void**)0x00AB2684;
-              if (spell && player && Field<void*>(spell, 0x34) == player) {
-                  ctx.spellId = Field<int>(spell, 0x54);
-                  void* book = ((GetBookFn)0x0073EA00)(player);
-                  void* item = book ? ((GetItemFn)0x00479C00)(book, spell) : 0;
-                  if (!item) {
-                      Report("Hero spell, no spellbook item; unchanged", ctx.spellId);
-                  } else {
-                      int category = Field<int>(item, 0x154), flags = Field<int>(item, 0x158);
-                      if ((category & (1<<9)) && !(flags & (1<<21))) {
-                          ctx.spell = spell;
-                          ctx.effect = Field<void*>(spell, 0x28);
-                          ctx.mana = ((GetAttributeFn)0x0072FF20)(player, 3);
-                          Report("Hero rune maxMana", ctx.mana);
-                          if (ctx.mana > 10 && ctx.mana <= 100000) Active = &ctx;
-                      } else {
-                          Report("Hero scroll or non-rune; unchanged", ctx.spellId);
-                      }
-                  }
-              }
-              int result = OriginalSpell(spell);
-              if (Active == &ctx && !ctx.applied)
-                  Log("[ManaScaling 0.1.2] rune cast, no positive primary FX intercepted\r\n");
-              Active = previous;
-              return result;
-          }
-          static void __fastcall VisualHook(void* effect, void*, int arg) {
+          Push-Location native-build
+          try {
+            cl /nologo /c /O2 /GS- /Zl /MT /Oi- /DWIN32 /DNDEBUG /I../native-minhook/include ManaScaling.cpp nocrt.cpp
+            if ($LASTEXITCODE -ne 0) { throw 'C++ compile failed' }
+            cl /nologo /c /O2 /GS- /Zl /MT /DWIN32 /DNDEBUG /DMINHOOK_DISABLE_INTRINSICS /I../native-minhook/include ../native-minhook/src/buffer.c ../native-minhook/src/hook.c ../native-minhook/src/trampoline.c ../native-minhook/src/hde/hde32.c
+            if ($LASTEXITCODE -ne 0) { throw 'MinHook compile failed' }
+            link /nologo /DLL /MACHINE:X86 /NODEFAULTLIB /ENTRY:DllMain@12 /SUBSYSTEM:WINDOWS /DYNAMICBASE /NXCOMPAT /OUT:../dist/System/Autorun/ManaScaling.dll ManaScaling.obj nocrt.obj buffer.obj hook.obj trampoline.obj hde32.obj kernel32.lib user32.lib
+            if ($LASTEXITCODE -ne 0) { throw 'DLL link failed' }
+          } finally { Pop-Location }
+          $imports = dumpbin /imports dist/System/Autorun/ManaScaling.dll | Out-String
+          if ($LASTEXITCODE -ne 0) { throw 'dumpbin failed' }
+          Write-Host $imports
+          if ($imports -match '(?i)MSVCP|VCRUNTIME|api-ms-win-crt|ucrtbase|MSVCRT|union-api') { throw 'Unexpected runtime dependency' }
+          python native-build/pack.py
+          if ($LASTEXITCODE -ne 0) { throw 'VDF packing failed' }
+      - name: Upload compiled mod
+        uses: actions/upload-artifact@v5
+        with:
+          name: ManaScaling-0.1.2-G2A-x86
+          path: dist/
+          if-no-files-found: error
