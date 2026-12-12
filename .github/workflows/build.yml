@@ -1,4 +1,4 @@
-name: Build ManaScaling 0.1.2 native x86 (fixed)
+name: Build ManaScaling 0.1.2 native x86 (verified sources)
 on:
   workflow_dispatch:
   push:
@@ -20,15 +20,103 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
           git -C native-minhook checkout --detach c3fcafdc10146beb5919319d0683e44e3c30d537
           if ($LASTEXITCODE -ne 0) { throw 'git checkout failed' }
-      - name: Write native sources
+      - name: Write and verify native sources
         shell: python
         run: |
           from pathlib import Path
-          Path('native-build').mkdir(exist_ok=True)
-          Path('dist/System/Autorun').mkdir(parents=True, exist_ok=True)
-          Path('native-build/ManaScaling.cpp').write_text('#define WIN32_LEAN_AND_MEAN\n#define NOMINMAX\n#include <windows.h>\n#include "MinHook.h"\n#include <stddef.h>\n\nextern "C" int _fltused = 0;\n\n// The PE entry point is DllMain itself. No C++ runtime, TLS or SDK initializers.\nstatic void Log(const char* line) {\n    char path[MAX_PATH + 32];\n    DWORD n = GetTempPathA(MAX_PATH, path);\n    if (!n || n >= MAX_PATH) return;\n    const char name[] = "ManaScaling.log";\n    for (unsigned i = 0; i < sizeof(name); ++i) path[n+i] = name[i];\n    HANDLE f = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,\n                          0, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);\n    if (f == INVALID_HANDLE_VALUE) return;\n    DWORD length = 0, written = 0;\n    while (line[length]) ++length;\n    WriteFile(f, line, length, &written, 0);\n    CloseHandle(f);\n}\nstatic void Report(const char* label, int value) {\n    char text[256];\n    wsprintfA(text, "[ManaScal
-          Path('native-build/nocrt.cpp').write_text('#include <stddef.h>\n#include <string.h>\n#pragma function(memcpy, memset)\nextern "C" void* __cdecl memcpy(void* dst, const void* src, size_t count) {\n    volatile unsigned char* d = (volatile unsigned char*)dst;\n    const volatile unsigned char* s = (const volatile unsigned char*)src;\n    while (count--) *d++ = *s++;\n    return dst;\n}\nextern "C" void* __cdecl memset(void* dst, int value, size_t count) {\n    volatile unsigned char* d = (volatile unsigned char*)dst;\n    while (count--) *d++ = (unsigned char)value;\n    return dst;\n}\n', encoding='ascii')
-          Path('native-build/pack.py').write_text('from pathlib import Path\nimport struct\nimport datetime\ndll=Path("dist/System/Autorun/ManaScaling.dll").read_bytes()\nassert dll[:2]==b\'MZ\'\npe=struct.unpack_from(\'<I\',dll,0x3c)[0]\nassert dll[pe:pe+4]==b\'PE\\x00\\x00\'\nassert struct.unpack_from(\'<H\',dll,pe+4)[0]==0x14c\nassert struct.unpack_from(\'<H\',dll,pe+24)[0]==0x10b\nassert b\'[ManaScaling 0.1.2]\' in dll\nnow=datetime.datetime.now(datetime.timezone.utc)\nts=((now.year-1980)<<25)|(now.month<<21)|(now.day<<16)|(now.hour<<11)|(now.minute<<5)|(now.second//2)\nheader=b\'ManaScaling 0.1.2 native G2A\'.ljust(256,b\'\\x1a\')+b\'PSVDSC_V2.00\\n\\r\\n\\r\'+struct.pack(\'<6I\',3,1,ts,len(dll),296,0x50)\nentries=[(b\'SYSTEM\',1,0,0xc0000000,0),(b\'AUTORUN\',2,0,0xc0000000,0),(b\'MANASCALING.DLL\',536,len(dll),0x40000000,32)]\nvdf=header+b\'\'.join(struct.pack(\'<64s4I\',n.ljust(64,b\' \'),a,b,c,d) for n,a,b,c,d in entries)+dll\nassert vdf[536:]==dll\nout=Path(\'dist/Data/Plugins
+          from base64 import b64decode
+          from hashlib import sha256
+          from zlib import decompress
+
+          Path("native-build").mkdir(exist_ok=True)
+          Path("dist/System/Autorun").mkdir(parents=True, exist_ok=True)
+
+          def write(name, digest, chunks):
+              data = decompress(b64decode("".join(chunks), validate=True))
+              assert sha256(data).hexdigest() == digest, name
+              Path("native-build", name).write_bytes(data)
+              print("Verified", name, len(data), "bytes")
+
+          write("ManaScaling.cpp",
+              "f7a455f1f6ce1af9d7b80e49a3db018344394dd47611e28843157c0f5085e233",
+              [
+                  "eNqtWH1P20gT/59PMaQC2WDSEKClTeBkEqexmhdEQumJQ5GJ14mvjh3ZDtCH8t2f",
+                  "2Td77YQrOl2EjL2emZ3X34z3nUs8PyRwYw+O6pOeZQ4m5qA96ePN1jvxbjDs24O+",
+                  "+X3rnR9Og5VLoPnoh270mFTn5/lipe+H3Sj6UZ1XFMokdVEMJdwiTymJQ6i0KuCH",
+                  "KUy8IF0lxIUzqDW2tt6/h/GcwKUFJEzjn7CMKJGfQDsI+o4fgp8mJPCqMIigtb8P",
+                  "8SpM/QUxYNwbQRTDqP0Vxfqp7wT+/0icVLeS1En9KTxEvgu9aKZNozBJYTp34j0I",
+                  "0DAdnrcAf3QFlk46v0UjJ5fmuAv7cFS/a7C37ZvhVRtC1PILScdksbxESlOTpAbj",
+                  "1Dmt74G2HcKvX0h/fgaSRoeYpKs45ES5GhA6C3J7h6IrfSd0RlNUPZxVg2hW4aQe",
+                  "2qWtwsSfhegnn3kK/zUhQRMjT6P8egP2932dGxDu+1Qck+sLA7oY0J4FHq63YuKk",
+                  "pOMHxNQovQEdu2dNzMtLC4PeNsemWBl1zStrcmWZbfilrtxc2WPLYGI3/2oGDFHY",
+                  "xOzdmH+OpPzx+Mq+uB5bk8Hwqm/2DKgpDkPFzsAefDN7dnvClZ3gw7VVdBuPQ0DC",
+                  "WTqnjjDgMfbTlIQ8fyjJ4xwtA43G9pYT3unoHH7LSW6QhzlA8wyWBIYQacCukJdr",
+                  "1wqihHSd0KXkuPZSSKkrsozitJhVzj0JDJbdD06wKmZYivl/Wz/5IMLymCxjJPRM",
+                  "jb4woHKr5ADUqofV+h3sJJ9hx/0r/iusGFI6l8yF0LSm7Ey59OeSYK2x7bXJJJ37",
+                  "CUoLYG+0JEHQcpK0E+oa1X0P6SU1s6VA3nkq0DJ7Sgx7RQ6sjAus/NfEr1PbKVko",
+                  "G5SZ1ixAFjNNY/9+hdF7TTEviJx1vrazcGbkbZaP1sgNLhW5ROgVX8Iw9md+6ARs",
+                  "LaOQ7stef/OTlYOBk8/9VZD6qAZiSYDl2JwGTpLA+ByEgDF0fBK4XAGI7v8mU8yP",
+                  "DAYiz0tIKlOLlwjsaeM9XcuxguWjznkRzQQPT+F4hWutKKSJA88iQgmzQTwQz0O+",
+                  "BovDArOS3zES223AfRQF4CyXgU/w6SWzXMjcA3Oa+g8EQV2tF5raxGKSNXUbaUnG",
+                  "PU2fsKaljAxX6TIi6zbnore4cnAu9CiCBWUQdNtnnE487u5C/oL5ucmUOdcYFbMR",
+                  "EeCpfqqvi2Qk1CHQPIPDWk7AKJicPUide0ShMwwJX9jThTsZEbY5NNTz4wVG6YHT",
+                  "JkGUJuDF0QK+RJiNU7BtMF03CsG8tKu8FbDkjkQKoXhNU5ObCbr9cHinC7vVjqRl",
+                  "bOcILDWPOiFbaqIh8ofvdBkOCS8bcQmha+Fgk+58h7mTQBhhu058GjBwmUoMsoQO",
+                  "eZry5xfFIFp4bATI9EGwOKQ67qvuPmDefk9VpTrmtgn+85IRudzCuuqTjFPuXIq3",
+                  "mlwoB6tGJKOmjdYcf/Ipc7wh9tazeKMXubXUgXysYRieALqOPDmYi7ZlWQcfT45h",
+                  "Tp6wsfnY4pCMzEjM6g+wB2HVhauEJ8Mq9DE3noUPvUYODiusR7gnODhgZ3M8HLi4",
+                  "Gnyp6imebvD3bI2r3MibFeuhm5oV75kbk2LUMntWm8PE2Y6Lmj9RKnrLdMebnR2R",
+                  "Hxc4zZ3t1E6/w8E50P+8x5Umi7wkbdeALB2UW5YZhjRvJWyurpT+yEY9pXmz2XPi",
+                  "IUYz0GfgTedWTQFC2ZLK0LSMyYMfrZISPvH7fBCR4MqR7PmlkeMDIOb/xLDm+KDX",
+                  "nmo186L+4fRYyWuqBa1TQY53BbDKcOroWKfzEydTaxf3rgrXgUQ6NF1hPTlWCpQr",
+                  "h8j+Q2KL6OhUu49Hllmr6ZrYpcyFI9UCuRjzH5xZNHjKfPzxU4sy09cGd68On6Wr",
+                  "soKkQlT96U+MWJUuiSMZmFDcsd0oE81+zNlwRtyKoZqt6PkCJEhISTpNhCk24FmE",
+                  "SFZwERVLPXSILqITgDNLXiM4VXaRtmiZ1F0Es2bzE0ILBnBb45L4Yv1Q18v2FuJG",
+                  "y5IPFptIRBM7eyUt6mW9JB8rGhFhdaRiYa53OvUszAYcbZBRCAl+gxFZ5sL3VP4G",
+                  "NtE9+fYUralDsoWmxGk9L6VdfFuUszGI62kyjSN0Hn45hVF4QDV8S4LkfSm/41ea",
+                  "JTFJcGZDpQoTH/e20oyk7lx5FnK6m5xQft9WmT+niExGoaUq3ZZ2hXhKlilx1Rab",
+                  "eU0CVEMdDrn65e8XBQP5hKqAoGxl+ZwNTjyT6apOcoVpozjxZg2Rsv7D7mwe/u82",
+                  "Z+Je25t/Rd7YAxyswMYvN1RAK2D9q8HJDhdQEHbfxyj+gcCMEuJSMPgXYWEUxza/",
+                  "RHWIy772n2tPrY8GVtwJXg6P6cXCy2mLrtXw0umsX1pHoo0UZ3yUTONenvyxuvuR",
+                  "uwrE56upqV/clGV7nYeBtSjDN8yAyL1a0sJDAShxuuLD7L2TYMVh+s4xoonwi8zE",
+                  "WmECLJ5unNGzjaY42ZD+kqcbz4VmgdvdotNQU3regaZk7vXvypj6qv5f6ibQvR3U",
+                  "jEDfHvXNcav7O9XL8PBW8VS2miT97mQ0NsfXI6CtBZ/s7OxKw00lpBVeIHol6uxL",
+                  "LUeC4Ve9pKQQyY97WGWJHGchPj05+oAzk1jazQYguYRrBZwTW0qVsi9g5iau05o+",
+                  "syiNwHP84C0KfTo6VBXK0WiDRvxlSSW++N/q1KmrOmUYtUEl9q6kEVv7dwpZIa0j",
+                  "phA+mb3epDscfh0pScEpeJb+Q06UxL+aqfSY7081N/NkotyfZb5eh76ao79DS4at",
+                  "HCupGHpUwDRG8Q+kjJn5li/qOfHFcNiTaC3OgbWuPcDKGbQsQ6A5BjCJQgN6l9+G",
+                  "dlvWP/UGf0MbchvdeHk1bFmjET2ONFvdN2HcOlv5w1acrqZz3MvNjljH7FHDBMI/",
+                  "0WbYfS0/XZRKcla9cNoo1nJCNvnI+Kt7CN9iGiDk9zDhrDiOYk3XVaQV3h1fXVvU",
+                  "wf8HnXwsQA==",
+              ])
+
+          write("nocrt.cpp",
+              "36117a81acda102d0b30b43a169fd8e4ec4aa52690ea3f972f8ad24f37bfd836",
+              [
+                  "eNq1UEluwzAMvPsVRHKRbKcf6HLJQwxBYmwBMh2IVLqhfy8jt0AKJLlVFwHD4cxw",
+                  "tpF8KgHhiSUEPDxML832AsuRxoodsxtnB4dCXuJCZsbZH9970J9RbINvgplgs9/A",
+                  "aYmhhWHwAX2ClWhWMLD04Bdi+WFx9j1w/MBBFC8kFj4b0HdakpOYEApxHAkD+Mll",
+                  "VYBnMDeGVuUf6/avxXUNPmvcpVjNtSq9Tuepqdl2Owtt6Dpdb7nrVkJGKXp4tf66",
+                  "W4P2dFlDJLV3qeB/FHAjtvnDt9X+2hnfWJGwhQ==",
+              ])
+
+          write("pack.py",
+              "c7a83df2e6d689b9fdaa87dd38cfaabc999dfe41dd44d199efb96ebcf80adbe2",
+              [
+                  "eNqNU11vmzAUfedXoL4YKx4B8qE1goeo6bpKTVuNtNKWRJEBp3ELBtmmTab9+F0H",
+                  "aLuqD0My8vE99+tceyvLwq6o3uU8sXlRlVLbtwCtdq+0rFPdoYxqpnnBrCzPI0Nz",
+                  "TjKudD8+KM2K/rTWpaxFf04FjVOac/HgAvMEu5LRbJMcNFMOtqhSzATL8+UkWEdR",
+                  "gua/kFWxqEnm1qKi6dNmC6U5KLxEBJjE2w9SvPTW770rNqlYb3gMcXu+2nueWaij",
+                  "fBruexPO+JlwUeTt/WH6ny7Bm4+XdD4JWr5r2PZc3w3WyObC1GiJ8iXqZHNfN3Dq",
+                  "vALz+10K5tY6xZZWkeOA3T0wKr/4p189HIbBCP85Hhal0DvAfoszeghDf9yiXVlL",
+                  "gJ2x4KLWLAw7Z8XSUmT9foCtHQyESSP9x9JtQTV/ZvZFMEVu/lgr7QSjMUnQau9T",
+                  "hHsgdXw/i88294ELgouVNAv1WumMcKDZGMY2ID7RiuRMOKAEJsHpGMY48rDFhJac",
+                  "qWjpJCj+GS/O5wi4HlhTr/mIhwkYp3eLmx9314gEn1nn0+tpfDa9ury+cGdXV4iM",
+                  "BuO3dN5+2NEHAV5bz9k2atqGHpD7WHLhfCh6qIZQt2jbHg+haxthQklCUpJhe1tK",
+                  "W3TQTLhtBPfMqNv7AHmWUMgE7ok5LWvdPBV0fCozqmn/Nq8fuFD/PBRwQ9iwoRoJ",
+                  "cd3iKePSaYCKFrJmhO0hxKZ8OqKG/CK5Zu3TghDYqiQX2kH3s2+2aYtlE0RsI4qx",
+                  "EnRkQqK/vvdISA==",
+              ])
 
       - name: Build native DLL and pack VDF
         shell: pwsh
